@@ -56,6 +56,12 @@ def _period_label(obs: dict[str, Any]) -> str:
     return obs.get("end", "")
 
 
+def _is_standalone_duration(start: str, end: str) -> bool:
+    """True if the span is roughly one quarter or one fiscal year."""
+    days = (date.fromisoformat(end) - date.fromisoformat(start)).days
+    return 75 <= days <= 105 or 350 <= days <= 380
+
+
 def extract_timeseries(
     concept_data: dict[str, Any], periods: int
 ) -> tuple[str, list[Observation]]:
@@ -70,14 +76,33 @@ def extract_timeseries(
     unit_name = next(iter(all_units))
     raw_obs: list[dict[str, Any]] = all_units[unit_name]
 
-    seen_periods: dict[str, dict[str, Any]] = {}
+    # Keep only standalone quarters and fiscal years. Year-to-date durations
+    # (6 and 9 months in 10-Qs) would otherwise be labelled as quarters.
+    # Instant facts have no "start" and are kept as-is.
+    # Dedupe by (start, end), keeping the latest filing for that exact period.
+    by_span: dict[tuple[str, str], dict[str, Any]] = {}
     for obs in raw_obs:
         end_str: str = obs.get("end", "")
         if not end_str:
             continue
+        start_str: str = obs.get("start", "")
+        if start_str and not _is_standalone_duration(start_str, end_str):
+            continue
+        key = (start_str, end_str)
+        existing = by_span.get(key)
+        if existing is None or obs.get("filed", "") > existing.get("filed", ""):
+            by_span[key] = obs
+
+    # A label can still collide: a 10-K reports prior-year comparatives under
+    # the filing's fy, so keep the observation with the latest end date.
+    seen_periods: dict[str, dict[str, Any]] = {}
+    for obs in by_span.values():
         period = _period_label(obs)
         existing = seen_periods.get(period)
-        if existing is None or obs.get("filed", "") > existing.get("filed", ""):
+        if existing is None or (obs["end"], obs.get("filed", "")) > (
+            existing["end"],
+            existing.get("filed", ""),
+        ):
             seen_periods[period] = obs
 
     sorted_obs = sorted(
